@@ -1,9 +1,13 @@
 name: Build (Forge 1.20.1)
 
 on:
+  workflow_dispatch:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -18,15 +22,69 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Locate Gradle project
+        id: locate
+        shell: bash
+        run: |
+          set -e
 
-      - name: Build (mowzie-style)
-        run: ./gradlew build --no-daemon --stacktrace
+          # Prefer a directory that contains a Gradle wrapper (gradlew)
+          proj=""
 
-      - name: Upload mod jar
+          if [ -f "./gradlew" ]; then
+            proj="."
+          else
+            gw_path=$(find . -maxdepth 5 -type f -name gradlew -print -quit || true)
+            if [ -n "$gw_path" ]; then
+              proj=$(dirname "$gw_path")
+            fi
+          fi
+
+          # Fallback: look for build.gradle if no wrapper found
+          if [ -z "$proj" ]; then
+            bg_path=$(find . -maxdepth 5 -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit || true)
+            if [ -n "$bg_path" ]; then
+              proj=$(dirname "$bg_path")
+            fi
+          fi
+
+          if [ -z "$proj" ]; then
+            echo "::group::Repo root listing"
+            ls -la
+            echo "::endgroup::"
+            echo "::error::Could not find gradlew or build.gradle in this repo. Commit the FULL Forge workspace (build.gradle, settings.gradle, gradle.properties, gradle/wrapper/*, src/, etc.), then re-run."
+            exit 1
+          fi
+
+          echo "Using project dir: $proj"
+          echo "project_dir=$proj" >> "$GITHUB_OUTPUT"
+
+      - name: Make Gradle wrapper executable
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+          fi
+
+      - name: Build (reobfJar)
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -e
+          if [ -f "./gradlew" ]; then
+            ./gradlew --no-daemon clean build
+          else
+            # No wrapper committed; try system gradle (less reliable)
+            gradle --no-daemon clean build
+          fi
+
+      - name: Upload built jars
         uses: actions/upload-artifact@v4
         with:
-          name: mod-jar
-          path: build/libs/*.jar
+          name: built-jars
+          path: |
+            ${{ steps.locate.outputs.project_dir }}/build/libs/*.jar
+          if-no-files-found: error
