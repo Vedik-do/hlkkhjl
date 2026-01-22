@@ -3,7 +3,7 @@ name: Build (Forge 1.20.1)
 on:
   workflow_dispatch:
   push:
-    branches: [ "**" ]
+    branches: ["**"]
   pull_request:
 
 permissions:
@@ -22,7 +22,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
+
+      # Ensures `gradle` exists if you DIDN'T commit gradlew/gradle-wrapper.jar
+      - name: Set up Gradle (fallback)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
 
       - name: Locate Gradle project
         id: locate
@@ -30,23 +35,31 @@ jobs:
         run: |
           set -e
 
-          # Prefer a directory that contains a Gradle wrapper (gradlew)
           proj=""
 
+          # Prefer a directory that contains a Gradle wrapper (gradlew)
           if [ -f "./gradlew" ]; then
             proj="."
           else
-            gw_path=$(find . -maxdepth 5 -type f -name gradlew -print -quit || true)
+            gw_path="$(find . -maxdepth 6 -type f -name gradlew -print -quit || true)"
             if [ -n "$gw_path" ]; then
-              proj=$(dirname "$gw_path")
+              proj="$(dirname "$gw_path")"
             fi
           fi
 
-          # Fallback: look for build.gradle if no wrapper found
+          # Fallback: look for settings.gradle first (better than build.gradle for multi-project)
           if [ -z "$proj" ]; then
-            bg_path=$(find . -maxdepth 5 -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit || true)
+            sg_path="$(find . -maxdepth 6 -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit || true)"
+            if [ -n "$sg_path" ]; then
+              proj="$(dirname "$sg_path")"
+            fi
+          fi
+
+          # Fallback: look for build.gradle if still not found
+          if [ -z "$proj" ]; then
+            bg_path="$(find . -maxdepth 6 -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit || true)"
             if [ -n "$bg_path" ]; then
-              proj=$(dirname "$bg_path")
+              proj="$(dirname "$bg_path")"
             fi
           fi
 
@@ -54,31 +67,32 @@ jobs:
             echo "::group::Repo root listing"
             ls -la
             echo "::endgroup::"
-            echo "::error::Could not find gradlew or build.gradle in this repo. Commit the FULL Forge workspace (build.gradle, settings.gradle, gradle.properties, gradle/wrapper/*, src/, etc.), then re-run."
+            echo "::error::Could not find gradlew, settings.gradle, or build.gradle. Commit the FULL Forge workspace."
             exit 1
           fi
 
           echo "Using project dir: $proj"
           echo "project_dir=$proj" >> "$GITHUB_OUTPUT"
 
-      - name: Make Gradle wrapper executable
+      - name: Make Gradle wrapper executable (if present)
         shell: bash
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
+          else
+            echo "No ./gradlew found here, will use system gradle."
           fi
 
-      - name: Build (reobfJar)
+      - name: Build
         shell: bash
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -e
           if [ -f "./gradlew" ]; then
-            ./gradlew --no-daemon clean build
+            ./gradlew clean build --no-daemon --stacktrace
           else
-            # No wrapper committed; try system gradle (less reliable)
-            gradle --no-daemon clean build
+            gradle clean build --no-daemon --stacktrace
           fi
 
       - name: Upload built jars
@@ -87,4 +101,6 @@ jobs:
           name: built-jars
           path: |
             ${{ steps.locate.outputs.project_dir }}/build/libs/*.jar
+            !${{ steps.locate.outputs.project_dir }}/build/libs/*-sources.jar
+            !${{ steps.locate.outputs.project_dir }}/build/libs/*-javadoc.jar
           if-no-files-found: error
